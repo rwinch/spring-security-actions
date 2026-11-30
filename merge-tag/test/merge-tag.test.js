@@ -1,7 +1,12 @@
 import fs from "node:fs";
 import path from "node:path";
 import { beforeAll, describe, expect, it } from "vitest";
-import { catalogVersions, mergeTag, summaryOf } from "../src/index.js";
+import {
+  catalogVersions,
+  mergeTag,
+  mergeTrain,
+  summaryOf,
+} from "../src/index.js";
 import {
   commitFiles,
   createFixture,
@@ -476,5 +481,106 @@ describe("the action", () => {
     );
     expect(result.code).toBe(1);
     expect(result.stdout).toContain("::error title=Merge conflict::");
+  });
+});
+
+describe("a train", () => {
+  const plans = () => [
+    ossPlan("7.0.9", ["7.0.x", "7.1.x", "main"]),
+    ossPlan("7.1.3", ["7.1.x", "main"]),
+    ossPlan("7.2.0", ["main"]),
+  ];
+
+  it("merges the tags published together with no conflict, which merging them one by one has", () => {
+    // 7.0.9 alone is merged forward into 7.1.x, which has a change that the fix of 7.0.9
+    // conflicts with, before the tag 7.1.3 that resolves it is in
+    const alone = createFixture({ conflict: true, train: true });
+    expect(() => run(alone, ossPlan("7.0.9", OSS_CHAIN))).toThrow(
+      /conflicts in src\/Core.txt/,
+    );
+    const g = createFixture({ conflict: true, train: true });
+    const train = mergeTrain({
+      directory: g.work,
+      plans: plans(),
+      ossUrl: g.oss,
+    });
+    expect(train.tags.map((t) => [t.tag, t.kind])).toEqual([
+      ["7.0.9", "oss"],
+      ["7.1.3", "oss"],
+      ["7.2.0", "oss"],
+    ]);
+    expect(at(g, train, "7.1.x", "src/Core.txt")).toBe("core, resolved");
+    expect(at(g, train, "main", "src/Core.txt")).toBe("core, resolved");
+    for (const name of OSS_CHAIN) {
+      expect(at(g, train, name, "src/Fixed.txt")).toContain("the fix");
+    }
+    for (const [name, version] of [
+      ["7.0.x", "7.0.9-SNAPSHOT"],
+      ["7.1.x", "7.1.3-SNAPSHOT"],
+      ["main", "7.2.0-SNAPSHOT"],
+    ]) {
+      expect(versionAt(g, train, name)).toBe(version);
+    }
+  });
+
+  it("merges every tag into its own branch, oldest first, and then forward once", () => {
+    const g = createFixture({ train: true });
+    const train = mergeTrain({
+      directory: g.work,
+      plans: plans(),
+      ossUrl: g.oss,
+    });
+    expect(train.merges.map((m) => [m.kind, m.into, m.source])).toEqual([
+      ["tag", "7.0.x", "7.0.9"],
+      ["tag", "7.1.x", "7.1.3"],
+      ["tag", "main", "7.2.0"],
+      ["across", "7.1.x", "7.0.x"],
+      ["across", "main", "7.1.x"],
+      ["down", "embargoed/frozen/7.0.x", "7.0.x"],
+      ["down", "embargoed/active/7.0.x", "embargoed/frozen/7.0.x"],
+      ["across", "embargoed/frozen/7.1.x", "embargoed/frozen/7.0.x"],
+      ["down", "embargoed/frozen/7.1.x", "7.1.x"],
+      ["across", "embargoed/active/7.1.x", "embargoed/active/7.0.x"],
+      ["down", "embargoed/active/7.1.x", "embargoed/frozen/7.1.x"],
+      ["across", "embargoed/frozen/main", "embargoed/frozen/7.1.x"],
+      ["down", "embargoed/frozen/main", "main"],
+      ["across", "embargoed/active/main", "embargoed/active/7.1.x"],
+      ["down", "embargoed/active/main", "embargoed/frozen/main"],
+    ]);
+    // each branch is once in what was made, whatever number of tags go through it
+    const names = train.branches.map((b) => b.repository + b.branch);
+    expect(new Set(names).size).toBe(names.length);
+  });
+
+  it("merges a long-term support tag with the OSS ones, in the same run", () => {
+    const g = createFixture({ train: true });
+    const train = mergeTrain({
+      directory: g.work,
+      plans: [
+        ltsPlan("5.8.30", ["5.8.x", "6.4.x", "6.5.x"]),
+        ...plans(),
+        { tag: "7.0.9.1", merge: null },
+      ],
+      ossUrl: g.oss,
+    });
+    expect(train.kind).toBe("mixed");
+    // every tag is in its branch first, and then the long-term support branches are merged
+    // forward before the OSS ones
+    const order = train.merges.map((m) => `${m.kind} ${m.into}`);
+    expect(order.slice(0, 4)).toEqual([
+      "tag embargoed/lts/5.8.x",
+      "tag 7.0.x",
+      "tag 7.1.x",
+      "tag main",
+    ]);
+    expect(order.indexOf("across embargoed/lts/6.4.x")).toBeLessThan(
+      order.indexOf("across 7.1.x"),
+    );
+    expect(at(g, train, "embargoed/lts/6.5.x", "src/Fixed.txt")).toBe(
+      "the fix of 5.8",
+    );
+    expect(summaryOf(plans(), train, true)).toContain(
+      "the tags 7.0.9, 7.1.3, 7.2.0",
+    );
   });
 });

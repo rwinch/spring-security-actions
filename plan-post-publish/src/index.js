@@ -2,78 +2,22 @@ import fs from "node:fs";
 import path from "node:path";
 import * as core from "@actions/core";
 import { listGenerations, readGenerations } from "./generations.js";
+import {
+  branchExists,
+  findMilestone,
+  resolveRef,
+  tagExists,
+} from "./github.js";
 import { call, createOctokit, parseRepository } from "./octokit.js";
 import { TitledError, execute, isMain } from "./run.js";
 import { addSummary, table } from "./summary.js";
+import {
+  DEFAULT_TRAIN_REPOSITORY,
+  planTrain,
+  summaryOf as trainSummaryOf,
+} from "./train.js";
 
 export const DEFAULT_PLAN_FILE = "post-publish/plan.json";
-
-/** Runs a request, and answers whether it found something: a 404 is "no", anything else fails. */
-async function found(what, request) {
-  try {
-    await call(what, request);
-    return true;
-  } catch (error) {
-    if (/failed with 404 /.test(error.message)) {
-      return false;
-    }
-    throw error;
-  }
-}
-
-async function findMilestone(octokit, repository, title) {
-  const { owner, repo } = parseRepository(repository);
-  const milestones = await call(
-    `Reading the milestones of ${repository}`,
-    octokit.paginate(octokit.rest.issues.listMilestones, {
-      owner,
-      repo,
-      state: "all",
-      per_page: 100,
-    }),
-  );
-  const milestone = milestones.find((m) => m.title === title);
-  return milestone
-    ? { number: milestone.number, state: milestone.state }
-    : undefined;
-}
-
-const branchExists = (octokit, repository, branch) =>
-  found(
-    `Looking for the branch ${branch} of ${repository}`,
-    octokit.rest.repos.getBranch({ ...parseRepository(repository), branch }),
-  );
-
-const tagExists = (octokit, repository, tag) =>
-  found(
-    `Looking for the tag ${tag} of ${repository}`,
-    octokit.rest.git.getRef({
-      ...parseRepository(repository),
-      ref: `tags/${tag}`,
-    }),
-  );
-
-/**
- * The commit of a branch or commit of a repository, or undefined if it has none. GitHub says
- * 404 for a name it does not know, and 422 for a commit that is not one.
- */
-async function resolveRef(octokit, repository, ref) {
-  try {
-    const response = await call(
-      `Looking for the ref ${ref} of ${repository}`,
-      octokit.rest.repos.getCommit({
-        ...parseRepository(repository),
-        ref,
-      }),
-    );
-    return response.data.sha;
-  } catch (error) {
-    if (/failed with (404|422) /.test(error.message)) {
-      return undefined;
-    }
-    throw error;
-  }
-}
 
 /** The `version=` of the gradle.properties of a branch, or undefined if it has none. */
 async function branchVersion(octokit, repository, branch) {
@@ -462,7 +406,78 @@ export function summaryOf(plan, dryRun) {
   return lines.join("\n");
 }
 
+const isTrue = (name) => core.getInput(name).trim().toLowerCase() === "true";
+
+/** The plan of a train: every version of the project in it, as a plan of its own. */
+async function mainTrain() {
+  const dryRun = isTrue("dry-run");
+  const octokit = createOctokit({ token: core.getInput("token") });
+  const common = {
+    ossRepository: core.getInput("oss-repository", { required: true }),
+    commercialRepository: core.getInput("commercial-repository", {
+      required: true,
+    }),
+    project: core.getInput("project", { required: true }),
+  };
+  const { plan: result, notices } = await planTrain(
+    {
+      ...common,
+      version: core.getInput("version"),
+      train: core.getInput("train"),
+      releaseTrainRepository:
+        core.getInput("release-train-repository") || DEFAULT_TRAIN_REPOSITORY,
+      dryRun,
+      processExisting: isTrue("process-existing"),
+      serverUrl: (
+        process.env.GITHUB_SERVER_URL || "https://github.com"
+      ).replace(/\/+$/, ""),
+    },
+    { octokit },
+    async ({ ref, ...versions }) =>
+      plan(
+        {
+          ...versions,
+          ...common,
+          apiUrl: core.getInput("api-url"),
+          ref,
+          dryRun,
+        },
+        { octokit, fetch },
+      ),
+  );
+  for (const { level, title, message } of notices) {
+    if (level === "warning") {
+      core.warning(message, { title });
+    } else if (level === "error") {
+      core.error(message, { title });
+    } else {
+      core.info(message);
+    }
+  }
+  const planFile =
+    core.getInput("plan-file") ||
+    path.join(process.env.RUNNER_TEMP ?? process.cwd(), DEFAULT_PLAN_FILE);
+  fs.mkdirSync(path.dirname(planFile), { recursive: true });
+  fs.writeFileSync(planFile, `${JSON.stringify(result, null, 2)}\n`);
+  addSummary(trainSummaryOf(result));
+  core.setOutput("plan-file", planFile);
+  core.setOutput("train", result.train);
+  core.setOutput("complete", String(result.complete));
+  core.setOutput("proceed", String(result.proceed));
+  core.setOutput("missing", result.missing.join("\n"));
+  core.setOutput("merge", String(result.tags.some((t) => t.merge)));
+  core.setOutput("delete-branches", result.deleteBranches.join("\n"));
+  core.setOutput("copy-milestones", result.copyMilestones.join("\n"));
+  core.setOutput("tags", JSON.stringify(result.tags.map((t) => t.tag)));
+  core.info(
+    `The train ${result.train} has ${result.versions.length} versions of ${result.project}, ${result.missing.length} missing`,
+  );
+}
+
 export async function main() {
+  if (core.getInput("version") || core.getInput("train")) {
+    return mainTrain();
+  }
   const dryRun = core.getInput("dry-run").trim().toLowerCase() === "true";
   const octokit = createOctokit({ token: core.getInput("token") });
   const { plan: result, notices } = await plan(

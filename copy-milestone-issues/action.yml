@@ -9,7 +9,7 @@ inputs:
     description: "The repository (owner/repo) that the issues are copied to. It needs a milestone of the same title, which is never created. A label that it lacks is created, and a user that cannot be assigned in it is left out."
     required: true
   milestone:
-    description: "The title of the milestone in both repositories, for example `7.0.1`."
+    description: "The title of the milestone in both repositories, for example `7.0.1`. Several, one on each line, are copied one after the other."
     required: true
   dry-run:
     description: "true to write nothing and say, in the summary, what would be copied, with the labels that would be created."
@@ -21,7 +21,7 @@ inputs:
 
 outputs:
   copied:
-    description: "The number of issues and pull requests that were copied."
+    description: "The number of issues and pull requests that were copied, of all the milestones."
   skipped:
     description: "The number of issues and pull requests that were not copied, as their original has the comment with the link to a copy already."
 

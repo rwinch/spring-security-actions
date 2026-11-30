@@ -31717,8 +31717,16 @@ function inspectCommands(merge) {
 }
 
 function refLine(merge) {
-  return merge.ref
-    ? `The ref \`${merge.ref.name}\` (${src_short(merge.ref.sha)}) stands in for the tag \`${merge.tag}\`, which does not exist yet.`
+  const refs = (merge.tags ?? [{ tag: merge.tag, ref: merge.ref }]).filter(
+    (t) => t.ref,
+  );
+  return refs.length > 0
+    ? refs
+        .map(
+          (t) =>
+            `The ref \`${t.ref.name}\` (${src_short(t.ref.sha)}) stands in for the tag \`${t.tag}\`, which does not exist yet.`,
+        )
+        .join(" ")
     : undefined;
 }
 

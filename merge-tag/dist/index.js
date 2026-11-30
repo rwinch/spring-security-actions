@@ -28628,11 +28628,13 @@ __nccwpck_require__.d(__webpack_exports__, {
   kh: () => (/* binding */ DEFAULT_MERGE_FILE),
   h5: () => (/* binding */ DEFAULT_PLAN_FILE),
   uG: () => (/* binding */ OSS_NAMESPACE),
-  pA: () => (/* binding */ TAG_REF),
+  _M: () => (/* binding */ TAGS_NAMESPACE),
   T7: () => (/* binding */ catalogVersions),
   iW: () => (/* binding */ main),
   LJ: () => (/* binding */ mergeTag),
-  YG: () => (/* binding */ summaryOf)
+  t$: () => (/* binding */ mergeTrain),
+  YG: () => (/* binding */ summaryOf),
+  Vu: () => (/* binding */ tagRefOf)
 });
 
 ;// CONCATENATED MODULE: external "node:child_process"
@@ -31751,7 +31753,9 @@ const DEFAULT_MERGE_FILE = "post-publish/merge.json";
 // name (main is a branch of both). The tag is in a ref of its own.
 const OSS_NAMESPACE = "refs/post-publish/oss";
 const COMMERCIAL_NAMESPACE = "refs/post-publish/commercial";
-const TAG_REF = "refs/post-publish/tag";
+// Each tag of a train is in a ref of its own, in this namespace.
+const TAGS_NAMESPACE = "refs/post-publish/tags";
+const tagRefOf = (tag) => `${TAGS_NAMESPACE}/${tag}`;
 const ossRef = (branch) => `${OSS_NAMESPACE}/${branch}`;
 const commercialRef = (branch) => `${COMMERCIAL_NAMESPACE}/${branch}`;
 
@@ -31959,26 +31963,31 @@ class Merger {
 }
 
 /**
- * Fetches what the merges read: the OSS branches of the chain and, unless a ref stands in for
- * it (a dry run before the tag exists, which is not in OSS), the tag of the release.
+ * Fetches what the merges read: the OSS branches of the chains and, unless a ref stands in for
+ * it (a dry run before the tag exists, which is not in OSS), the tag of each OSS release.
  */
-function fetchOss({ directory, plan, ossRemote, ossUrl }) {
+function fetchOss({ directory, plans, ossRemote, ossUrl }) {
   const remotes = git(directory, "remote").split("\n");
   if (remotes.includes(ossRemote)) {
     git(directory, "remote", "set-url", ossRemote, ossUrl);
   } else {
     git(directory, "remote", "add", ossRemote, ossUrl);
   }
+  const branches = [
+    ...new Set(plans.flatMap((p) => p.merge.branches.map((b) => b.branch))),
+  ];
   git(
     directory,
     "fetch",
     "--quiet",
     "--no-tags",
     ossRemote,
-    ...plan.merge.branches.map(
-      (b) => `+refs/heads/${b.branch}:refs/remotes/${ossRemote}/${b.branch}`,
+    ...branches.map(
+      (branch) => `+refs/heads/${branch}:refs/remotes/${ossRemote}/${branch}`,
     ),
-    ...(plan.merge.ref ? [] : [`+refs/tags/${plan.tag}:${TAG_REF}`]),
+    ...plans
+      .filter((p) => !p.merge.ref)
+      .map((p) => `+refs/tags/${p.tag}:${tagRefOf(p.tag)}`),
   );
 }
 
@@ -31989,6 +31998,7 @@ function fetchOss({ directory, plan, ossRemote, ossUrl }) {
  */
 function fetchCommercialRef({ directory, plan, commercialRemote }) {
   const { sha } = plan.merge.ref;
+  const tagRef = tagRefOf(plan.tag);
   const local = gitTry(
     directory,
     "rev-parse",
@@ -32003,14 +32013,15 @@ function fetchCommercialRef({ directory, plan, commercialRemote }) {
       "--quiet",
       "--no-tags",
       commercialRemote,
-      `+${sha}:${TAG_REF}`,
+      `+${sha}:${tagRef}`,
     );
     return;
   }
-  git(directory, "update-ref", TAG_REF, local.stdout);
+  git(directory, "update-ref", tagRef, local.stdout);
 }
 
 function fetchCommercialTag({ directory, plan, commercialRemote }) {
+  const tagRef = tagRefOf(plan.tag);
   const local = gitTry(
     directory,
     "rev-parse",
@@ -32019,7 +32030,7 @@ function fetchCommercialTag({ directory, plan, commercialRemote }) {
     `refs/tags/${plan.tag}`,
   );
   if (local.code === 0) {
-    git(directory, "update-ref", TAG_REF, local.stdout);
+    git(directory, "update-ref", tagRef, local.stdout);
     return;
   }
   git(
@@ -32028,66 +32039,107 @@ function fetchCommercialTag({ directory, plan, commercialRemote }) {
     "--quiet",
     "--no-tags",
     commercialRemote,
-    `+refs/tags/${plan.tag}:${TAG_REF}`,
+    `+refs/tags/${plan.tag}:${tagRef}`,
   );
 }
 
 /**
- * Merges the tag of a release that was made public into its branch, and then forward, in the
- * clone of the commercial repository. Nothing is pushed.
+ * The branches that a kind of release is merged forward through, for all the tags of the train
+ * of that kind: the chain of the oldest tag, as each chain is the branches from the generation
+ * of its tag to the newest one, so the others are the end of it. Anything else is an error, as
+ * the plans were not made from the same generations.
+ */
+function chainOf(plans) {
+  const longest = plans.reduce((a, b) =>
+    b.merge.branches.length > a.merge.branches.length ? b : a,
+  ).merge.branches;
+  for (const plan of plans) {
+    const own = plan.merge.branches.map((b) => b.branch).join(", ");
+    const end = longest
+      .slice(longest.length - plan.merge.branches.length)
+      .map((b) => b.branch)
+      .join(", ");
+    if (own !== end) {
+      throw new Error(
+        `The branches of ${plan.tag} (${own}) are not the end of the branches of the oldest tag (${longest.map((b) => b.branch).join(", ")})`,
+      );
+    }
+  }
+  return longest;
+}
+
+/**
+ * Merges the tags of a train of releases that were made public into their branches, and then
+ * forward, in the clone of the commercial repository. Nothing is pushed. The plans are in the
+ * order that the tags are merged, oldest first, and there is a plan with no merge for a hotfix.
  *
- * An OSS release: the OSS branches are done first, from the OSS repository alone: the tag into
- * the first branch of the chain, and then each branch into the next (across). Then each
- * generation of the commercial repository: its frozen branch merges the frozen one before it
- * (across) and the OSS branch (down), and its active branch merges the active one before it
- * (across) and its frozen branch (down). A long-term support release is merged through the
- * embargoed/lts branches only, and the OSS repository is never fetched.
+ * It is done in two steps, so that no tag is merged forward before the newer tags are in their
+ * branches (a fix that is in a tag of an older branch can conflict with the newer branch, until
+ * the tag of that branch, which has the fix and its resolution, is merged):
  *
- * gradle.properties is the one of the branch that is merged into (the tag into a branch,
- * across), or of the source (down). The version catalog is the one of the tag (the tag into a
- * branch), of the target (across) or of the source (down), where the two sides conflict. A
- * branch that has the source in its history already is not merged, so a run can be repeated.
+ * 1. Each tag is merged into its own branch, oldest first: the OSS branch of an OSS release, the
+ *    embargoed/lts branch of a long-term support one.
+ * 2. Then everything is merged forward once. The long-term support branches first: each into the
+ *    next (across). Then the OSS branches, each into the next (across), and then each generation
+ *    of the commercial repository: its frozen branch merges the frozen one before it (across)
+ *    and the OSS branch (down), and its active branch merges the active one before it (across)
+ *    and its frozen branch (down).
  *
- * A dry run before the tag exists gives `plan.merge.ref` (a name and the commit that the plan
+ * The OSS repository is only read for an OSS release. gradle.properties is the one of the
+ * branch that is merged into (the tag into a branch, across), or of the source (down). The
+ * version catalog is the one of the tag (the tag into a branch), of the target (across) or of
+ * the source (down), where the two sides conflict. A branch that has the source in its history
+ * already is not merged, so a run can be repeated.
+ *
+ * A dry run before a tag exists gives `plan.merge.ref` (a name and the commit that the plan
  * found): that commit, from the commercial repository for both kinds, is merged where the tag
  * would be, with the message of the tag, and nothing of OSS is read for the tag.
  *
  * It returns what was done, for the summary and for the push: the work refs of the branches
  * before and after, the merges, and the commits that were created in each repository.
  */
-function mergeTag({
+function mergeTrain({
   directory,
-  plan,
+  plans,
   ossUrl,
   commercialRemote = "origin",
   ossRemote = "oss",
 }) {
-  if (!plan.merge) {
+  const merging = plans.filter((p) => p.merge);
+  const name = plans.map((p) => p.tag).join(", ");
+  if (merging.length === 0) {
     return {
       kind: "none",
-      tag: plan.tag,
+      tag: name,
       branches: [],
       merges: [],
       created: { oss: [], commercial: [] },
     };
   }
-  const kind = plan.merge.kind;
   requireIdentity(directory);
   if (git(directory, "status", "--porcelain")) {
     throw new Error(
       `The working tree of ${external_node_path_namespaceObject.resolve(directory)} is not clean, and the merges need a clean one`,
     );
   }
-  if (kind === "oss") {
-    fetchOss({ directory, plan, ossRemote, ossUrl });
+  const ossPlans = merging.filter((p) => p.merge.kind === "oss");
+  const ltsPlans = merging.filter((p) => p.merge.kind !== "oss");
+  if (ossPlans.length > 0) {
+    fetchOss({ directory, plans: ossPlans, ossRemote, ossUrl });
   }
-  if (plan.merge.ref) {
-    fetchCommercialRef({ directory, plan, commercialRemote });
-  } else if (kind !== "oss") {
-    fetchCommercialTag({ directory, plan, commercialRemote });
+  for (const plan of merging) {
+    if (plan.merge.ref) {
+      fetchCommercialRef({ directory, plan, commercialRemote });
+    } else if (plan.merge.kind !== "oss") {
+      fetchCommercialTag({ directory, plan, commercialRemote });
+    }
+    git(
+      directory,
+      "update-ref",
+      tagRefOf(plan.tag),
+      git(directory, "rev-parse", `${tagRefOf(plan.tag)}^{commit}`),
+    );
   }
-  const tagCommit = git(directory, "rev-parse", `${TAG_REF}^{commit}`);
-  git(directory, "update-ref", TAG_REF, tagCommit);
 
   const merger = new Merger(directory);
   const branches = [];
@@ -32115,127 +32167,165 @@ function mergeTag({
       ...result,
     });
 
-  const chain = plan.merge.branches;
-  if (kind === "oss") {
-    for (const g of chain) {
-      start(
-        "oss",
-        g.branch,
-        `refs/remotes/${ossRemote}/${g.branch}`,
-        ossRef(g.branch),
-      );
-      for (const name of [g.frozen, g.active]) {
-        start(
-          "commercial",
-          name,
-          `refs/remotes/${commercialRemote}/${name}`,
-          commercialRef(name),
-        );
-      }
-    }
-    chain.forEach((g, i) => {
-      merger.checkout(ossRef(g.branch));
-      const previous = chain[i - 1];
-      const message = previous
-        ? `Merge branch '${previous.branch}' into ${g.branch}`
-        : `Merge tag '${plan.tag}' into ${g.branch}`;
-      record(
-        previous ? "across" : "tag",
-        "oss",
-        previous ? previous.branch : plan.tag,
-        g.branch,
-        message,
-        merger.merge({
-          source: previous ? ossRef(previous.branch) : TAG_REF,
-          message,
-          repository: "oss",
-          properties: "target",
-          catalog: previous ? "target" : "source",
-        }),
-      );
-      merger.save(ossRef(g.branch));
-    });
-    chain.forEach((g, i) => {
-      const previous = chain[i - 1];
-      const down = `Merge branch '${g.branch}' into ${g.branch}`;
-      for (const [name, source, before] of [
-        [g.frozen, ossRef(g.branch), previous?.frozen],
-        [g.active, commercialRef(g.frozen), previous?.active],
-      ]) {
-        merger.checkout(commercialRef(name));
-        if (before) {
-          const message = `Merge branch '${previous.branch}' into ${g.branch}`;
-          record(
-            "across",
-            "commercial",
-            before,
-            name,
-            message,
-            merger.merge({
-              source: commercialRef(before),
-              message,
-              repository: "commercial",
-              properties: "target",
-              catalog: "target",
-            }),
-          );
-        }
-        record(
-          "down",
-          "commercial",
-          source === ossRef(g.branch) ? g.branch : g.frozen,
-          name,
-          down,
-          merger.merge({
-            source,
-            message: down,
-            repository: "commercial",
-            properties: "source",
-            catalog: "source",
-          }),
-        );
-        merger.save(commercialRef(name));
-      }
-    });
-  } else {
-    for (const g of chain) {
+  const ossChain = ossPlans.length > 0 ? chainOf(ossPlans) : [];
+  const ltsChain = ltsPlans.length > 0 ? chainOf(ltsPlans) : [];
+  for (const g of ossChain) {
+    start(
+      "oss",
+      g.branch,
+      `refs/remotes/${ossRemote}/${g.branch}`,
+      ossRef(g.branch),
+    );
+    for (const name of [g.frozen, g.active]) {
       start(
         "commercial",
-        g.branch,
-        `refs/remotes/${commercialRemote}/${g.branch}`,
-        commercialRef(g.branch),
+        name,
+        `refs/remotes/${commercialRemote}/${name}`,
+        commercialRef(name),
       );
     }
-    chain.forEach((g, i) => {
-      merger.checkout(commercialRef(g.branch));
-      const previous = chain[i - 1];
-      const message = previous
-        ? `Merge branch '${previous.generation}' into ${g.generation}`
-        : `Merge tag '${plan.tag}' into ${g.generation}`;
-      record(
-        previous ? "across" : "tag",
-        "commercial",
-        previous ? previous.branch : plan.tag,
-        g.branch,
-        message,
-        merger.merge({
-          source: previous ? commercialRef(previous.branch) : TAG_REF,
-          message,
-          repository: "commercial",
-          properties: "target",
-          catalog: previous ? "target" : "source",
-        }),
-      );
-      merger.save(commercialRef(g.branch));
-    });
+  }
+  for (const g of ltsChain) {
+    start(
+      "commercial",
+      g.branch,
+      `refs/remotes/${commercialRemote}/${g.branch}`,
+      commercialRef(g.branch),
+    );
   }
 
+  // 1. each tag into its own branch, oldest first
+  for (const plan of merging) {
+    const oss = plan.merge.kind === "oss";
+    const g = plan.merge.branches[0];
+    const work = oss ? ossRef(g.branch) : commercialRef(g.branch);
+    const repository = oss ? "oss" : "commercial";
+    const message = `Merge tag '${plan.tag}' into ${oss ? g.branch : g.generation}`;
+    merger.checkout(work);
+    record(
+      "tag",
+      repository,
+      plan.tag,
+      g.branch,
+      message,
+      merger.merge({
+        source: tagRefOf(plan.tag),
+        message,
+        repository,
+        properties: "target",
+        catalog: "source",
+      }),
+    );
+    merger.save(work);
+  }
+
+  // 2. forward, once: long-term support, then OSS, then the frozen and active branches
+  ltsChain.forEach((g, i) => {
+    if (i === 0) {
+      return;
+    }
+    const previous = ltsChain[i - 1];
+    const message = `Merge branch '${previous.generation}' into ${g.generation}`;
+    merger.checkout(commercialRef(g.branch));
+    record(
+      "across",
+      "commercial",
+      previous.branch,
+      g.branch,
+      message,
+      merger.merge({
+        source: commercialRef(previous.branch),
+        message,
+        repository: "commercial",
+        properties: "target",
+        catalog: "target",
+      }),
+    );
+    merger.save(commercialRef(g.branch));
+  });
+  ossChain.forEach((g, i) => {
+    if (i === 0) {
+      return;
+    }
+    const previous = ossChain[i - 1];
+    const message = `Merge branch '${previous.branch}' into ${g.branch}`;
+    merger.checkout(ossRef(g.branch));
+    record(
+      "across",
+      "oss",
+      previous.branch,
+      g.branch,
+      message,
+      merger.merge({
+        source: ossRef(previous.branch),
+        message,
+        repository: "oss",
+        properties: "target",
+        catalog: "target",
+      }),
+    );
+    merger.save(ossRef(g.branch));
+  });
+  ossChain.forEach((g, i) => {
+    const previous = ossChain[i - 1];
+    const down = `Merge branch '${g.branch}' into ${g.branch}`;
+    for (const [name, source, before] of [
+      [g.frozen, ossRef(g.branch), previous?.frozen],
+      [g.active, commercialRef(g.frozen), previous?.active],
+    ]) {
+      merger.checkout(commercialRef(name));
+      if (before) {
+        const message = `Merge branch '${previous.branch}' into ${g.branch}`;
+        record(
+          "across",
+          "commercial",
+          before,
+          name,
+          message,
+          merger.merge({
+            source: commercialRef(before),
+            message,
+            repository: "commercial",
+            properties: "target",
+            catalog: "target",
+          }),
+        );
+      }
+      record(
+        "down",
+        "commercial",
+        source === ossRef(g.branch) ? g.branch : g.frozen,
+        name,
+        down,
+        merger.merge({
+          source,
+          message: down,
+          repository: "commercial",
+          properties: "source",
+          catalog: "source",
+        }),
+      );
+      merger.save(commercialRef(name));
+    }
+  });
+
   const after = (b) => git(directory, "rev-parse", b.ref);
+  const tags = merging.map((p) => ({
+    tag: p.tag,
+    kind: p.merge.kind,
+    tagRef: tagRefOf(p.tag),
+    commit: git(directory, "rev-parse", tagRefOf(p.tag)),
+    ref: p.merge.ref ?? null,
+  }));
+  const kinds = [...new Set(tags.map((t) => t.kind))];
   return {
-    kind,
-    tag: plan.tag,
-    tagCommit,
-    ref: plan.merge.ref ?? null,
+    kind: kinds.length === 1 ? kinds[0] : "mixed",
+    tag: name,
+    tags,
+    // what a train of one tag has always had
+    ...(tags.length === 1
+      ? { tagCommit: tags[0].commit, ref: tags[0].ref }
+      : {}),
     branches: branches.map((b) => ({
       ...b,
       after: after(b),
@@ -32246,23 +32336,32 @@ function mergeTag({
   };
 }
 
+/** Merges the tag of one release: a train of one. */
+function mergeTag({ plan, ...options }) {
+  return mergeTrain({ plans: [plan], ...options });
+}
+
 /** The summary of the merges: in order, with what each changed in the version catalog. */
-function summaryOf(plan, result, dryRun) {
+function summaryOf(plans, result, dryRun) {
+  const names = [plans].flat().map((p) => p.tag);
   const lines = [
-    `### Merges of the tag ${plan.tag}${dryRun ? " (dry run: nothing is pushed)" : ""}`,
+    `### Merges of the ${names.length === 1 ? "tag" : "tags"} ${names.join(", ")}${dryRun ? " (dry run: nothing is pushed)" : ""}`,
     "",
   ];
   if (result.kind === "none") {
     lines.push("A hotfix is not merged.");
     return lines.join("\n");
   }
+  const refs = new Map(
+    (result.tags ?? []).filter((t) => t.ref).map((t) => [t.tag, t.ref]),
+  );
   const rows = result.merges.map((m, i) => [
     i + 1,
     m.repository === "oss" ? "OSS" : "commercial",
     `\`${m.into}\``,
     m.kind === "tag"
-      ? result.ref
-        ? `ref \`${result.ref.name}\` (stands in for the tag)`
+      ? refs.has(m.source)
+        ? `ref \`${refs.get(m.source).name}\` (stands in for the tag)`
         : `tag \`${m.source}\``
       : `\`${m.source}\` (${m.kind})`,
     `\`${m.message}\``,
@@ -32297,7 +32396,9 @@ async function main() {
   const mergeFile =
     getInput("merge-file") ||
     external_node_path_namespaceObject.join(process.env.RUNNER_TEMP ?? process.cwd(), DEFAULT_MERGE_FILE);
-  const plan = JSON.parse(external_node_fs_namespaceObject.readFileSync(planFile, "utf8"));
+  // the plan of a train has the plans of its tags, oldest first, and the plan of a tag is one
+  const read = JSON.parse(external_node_fs_namespaceObject.readFileSync(planFile, "utf8"));
+  const plans = read.tags ?? [read];
   const token = getInput("token");
   if (token) {
     core_setSecret(token);
@@ -32306,10 +32407,11 @@ async function main() {
   const server = (
     process.env.GITHUB_SERVER_URL || "https://github.com"
   ).replace(/\/+$/, "");
-  const result = mergeTag({
+  const result = mergeTrain({
     directory: getInput("path") || ".",
-    plan,
-    ossUrl: getInput("oss-url") || `${server}/${plan.ossRepository}.git`,
+    plans,
+    ossUrl:
+      getInput("oss-url") || `${server}/${plans[0].ossRepository}.git`,
     commercialRemote: getInput("commercial-remote") || "origin",
     ossRemote: getInput("oss-remote") || "oss",
   });
@@ -32321,7 +32423,7 @@ async function main() {
   }
   addSummary(
     summaryOf(
-      plan,
+      plans,
       result,
       getInput("dry-run").trim().toLowerCase() === "true",
     ),
@@ -32336,9 +32438,11 @@ var __webpack_exports__COMMERCIAL_NAMESPACE = __webpack_exports__.Np;
 var __webpack_exports__DEFAULT_MERGE_FILE = __webpack_exports__.kh;
 var __webpack_exports__DEFAULT_PLAN_FILE = __webpack_exports__.h5;
 var __webpack_exports__OSS_NAMESPACE = __webpack_exports__.uG;
-var __webpack_exports__TAG_REF = __webpack_exports__.pA;
+var __webpack_exports__TAGS_NAMESPACE = __webpack_exports__._M;
 var __webpack_exports__catalogVersions = __webpack_exports__.T7;
 var __webpack_exports__main = __webpack_exports__.iW;
 var __webpack_exports__mergeTag = __webpack_exports__.LJ;
+var __webpack_exports__mergeTrain = __webpack_exports__.t$;
 var __webpack_exports__summaryOf = __webpack_exports__.YG;
-export { __webpack_exports__COMMERCIAL_NAMESPACE as COMMERCIAL_NAMESPACE, __webpack_exports__DEFAULT_MERGE_FILE as DEFAULT_MERGE_FILE, __webpack_exports__DEFAULT_PLAN_FILE as DEFAULT_PLAN_FILE, __webpack_exports__OSS_NAMESPACE as OSS_NAMESPACE, __webpack_exports__TAG_REF as TAG_REF, __webpack_exports__catalogVersions as catalogVersions, __webpack_exports__main as main, __webpack_exports__mergeTag as mergeTag, __webpack_exports__summaryOf as summaryOf };
+var __webpack_exports__tagRefOf = __webpack_exports__.Vu;
+export { __webpack_exports__COMMERCIAL_NAMESPACE as COMMERCIAL_NAMESPACE, __webpack_exports__DEFAULT_MERGE_FILE as DEFAULT_MERGE_FILE, __webpack_exports__DEFAULT_PLAN_FILE as DEFAULT_PLAN_FILE, __webpack_exports__OSS_NAMESPACE as OSS_NAMESPACE, __webpack_exports__TAGS_NAMESPACE as TAGS_NAMESPACE, __webpack_exports__catalogVersions as catalogVersions, __webpack_exports__main as main, __webpack_exports__mergeTag as mergeTag, __webpack_exports__mergeTrain as mergeTrain, __webpack_exports__summaryOf as summaryOf, __webpack_exports__tagRefOf as tagRefOf };

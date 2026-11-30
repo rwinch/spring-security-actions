@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { pushMerges, refspecsOf, summaryOf } from "../src/index.js";
+import { pushMerges, refspecsOf, summaryOf, tagsOf } from "../src/index.js";
 import {
   commitFiles,
   createFixture,
@@ -289,7 +289,7 @@ describe("a ref in place of the tag", () => {
     ).toBeGreaterThan(0);
     const result = push(f, merge, "check");
     expect(result.leakCheck).toEqual({ problems: [], commits: 1 });
-    expect(result.simulated).toEqual(ref);
+    expect(result.simulated).toEqual([{ tag: "7.0.9", ...ref }]);
     const text = summaryOf(result);
     expect(text).toContain(
       `Simulated: the tag does not exist yet, so the commits of \`release/7.0.9\` (${ref.sha.slice(0, 7)}) were treated as public.`,
@@ -315,7 +315,7 @@ describe("a ref in place of the tag", () => {
   it("says nothing of it for a tag", () => {
     const f = createFixture();
     const result = push(f, simulateMerges(f), "check");
-    expect(result.simulated).toBeNull();
+    expect(result.simulated).toEqual([]);
     expect(summaryOf(result)).not.toContain("Simulated");
   });
 });
@@ -404,5 +404,62 @@ describe("the action", () => {
       "::error title=Commercial code would reach OSS::",
     );
     expect(fs.existsSync(input["push-file"])).toBe(true);
+  });
+});
+
+describe("the tags of a train", () => {
+  it("are the tags of the merges, and the one tag of merges that were made for a tag", () => {
+    const train = {
+      tag: "5.8.30, 7.0.9",
+      tags: [
+        { tag: "5.8.30", kind: "lts", tagRef: "refs/post-publish/tags/5.8.30" },
+        { tag: "7.0.9", kind: "oss", tagRef: "refs/post-publish/tags/7.0.9" },
+      ],
+    };
+    expect(tagsOf(train).map((t) => t.tag)).toEqual(["5.8.30", "7.0.9"]);
+    expect(tagsOf({ tag: "7.0.9", kind: "oss" })).toEqual([
+      {
+        tag: "7.0.9",
+        kind: "oss",
+        tagRef: "refs/post-publish/tag",
+        ref: null,
+      },
+    ]);
+  });
+
+  it("do not push to OSS when no tag of the train is an OSS release, and refuse a ref in a push", () => {
+    const lts = {
+      tag: "5.8.30",
+      tags: [{ tag: "5.8.30", kind: "lts", tagRef: "x", ref: null }],
+      branches: [
+        {
+          repository: "oss",
+          branch: "main",
+          ref: "r",
+          before: "a",
+          after: "b",
+          changed: true,
+        },
+      ],
+      created: { oss: [], commercial: [] },
+    };
+    expect(() =>
+      pushMerges({ directory: ".", merge: lts, mode: "check" }),
+    ).toThrow(/only an OSS release goes to OSS/);
+    const withRef = {
+      ...lts,
+      tags: [
+        {
+          tag: "7.0.9",
+          kind: "oss",
+          tagRef: "x",
+          ref: { name: "release/7.0.9", sha: "abc1234" },
+        },
+      ],
+      branches: [],
+    };
+    expect(() =>
+      pushMerges({ directory: ".", merge: withRef, mode: "push" }),
+    ).toThrow(/only a dry run may use it/);
   });
 });

@@ -353,21 +353,32 @@ export async function main() {
   const destination = core.getInput("destination-repository", {
     required: true,
   });
-  const milestone = core.getInput("milestone", { required: true });
+  // one title, or a title on each line: the milestones of the releases of a train
+  const milestones = core
+    .getInput("milestone", { required: true })
+    .split("\n")
+    .map((m) => m.trim())
+    .filter(Boolean);
   const dryRun = core.getInput("dry-run").trim().toLowerCase() === "true";
   const octokit = createOctokit({ token: core.getInput("token") });
-  const input = { source, destination, milestone };
-  const result = await run({ ...input, dryRun }, { octokit });
-  addSummary(summaryOf(input, result));
-  core.setOutput("copied", String(result.copied.length));
-  core.setOutput("skipped", String(result.skipped.length));
-  for (const item of result.skipped) {
-    core.info(`Skipped ${item.from}: copied to ${destination}#${item.to}`);
+  let copied = 0;
+  let skipped = 0;
+  for (const milestone of milestones) {
+    const input = { source, destination, milestone };
+    const result = await run({ ...input, dryRun }, { octokit });
+    addSummary(summaryOf(input, result));
+    copied += result.copied.length;
+    skipped += result.skipped.length;
+    for (const item of result.skipped) {
+      core.info(`Skipped ${item.from}: copied to ${destination}#${item.to}`);
+    }
+    core.notice(
+      `${dryRun ? "Would copy" : "Copied"} ${result.copied.length} from ${source} to ${destination} for the milestone ${milestone}, and skipped ${result.skipped.length} that were copied already`,
+      { title: dryRun ? "Issues to copy" : "Issues copied" },
+    );
   }
-  core.notice(
-    `${dryRun ? "Would copy" : "Copied"} ${result.copied.length} from ${source} to ${destination} for the milestone ${milestone}, and skipped ${result.skipped.length} that were copied already`,
-    { title: dryRun ? "Issues to copy" : "Issues copied" },
-  );
+  core.setOutput("copied", String(copied));
+  core.setOutput("skipped", String(skipped));
 }
 
 if (isMain(import.meta.url)) {

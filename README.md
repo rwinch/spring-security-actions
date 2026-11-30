@@ -25,6 +25,7 @@ They are written in JavaScript (Node 24), and every one of them is **self contai
 | [`ensure-cve-issues`](ensure-cve-issues/README.md) | A closed issue for every CVE fix of a push, in the milestones that it ships in (the hotfix and the next release). It makes the ones that are missing. |
 | [`ensure-dependency-issues`](ensure-dependency-issues/README.md) | An issue for every dependency update, in a milestone. It makes the ones that are missing. |
 | [`ensure-milestone`](ensure-milestone/README.md) | Creates a milestone in a repository if it has none of that title, with no due date. |
+| [`dispatch-post-publish`](dispatch-post-publish/README.md) | Asks the commercial repository to run Post Publish for the release train of a tag that was pushed, by dispatching the event `post-publish` to it. |
 | [`export-merges`](export-merges/README.md) | Exports the branches that `merge-tag` made, in a clone of their own with a README, to look at in a dry run (it has no remote and no command that pushes). |
 | [`freeze-summary`](freeze-summary/README.md) | Writes the summary of a code freeze. |
 | [`git-identity`](git-identity/README.md) | Sets who commits: `github-actions[bot]` by default. |
@@ -33,11 +34,11 @@ They are written in JavaScript (Node 24), and every one of them is **self contai
 | [`load-train`](load-train/README.md) | Reads the release train of a date. |
 | [`map-train-versions`](map-train-versions/README.md) | Which versions of a version catalog the release train asks to change, and to what. |
 | [`merge-release`](merge-release/README.md) | Merges the release into the branch of its hotfix. |
-| [`merge-tag`](merge-tag/README.md) | Merges the tag of a release that was made public into its branch and forward through the newer branches, locally, keeping the versions of every branch. |
+| [`merge-tag`](merge-tag/README.md) | Merges the tags of a release train that were made public, each into its branch, oldest first, and then forward through the newer branches, locally, keeping the versions of every branch. |
 | [`name-repositories`](name-repositories/README.md) | The project and its OSS repository, from the commercial repository. |
 | [`ensure-milestones`](ensure-milestones/README.md) | Makes and closes the milestones of a project from the version of `gradle.properties` after a code freeze has bumped it (the release before is done, the next release and the trackers of the fixes of the active branch are made), with a dry run. |
 | [`plan-freeze`](plan-freeze/README.md) | Plans a code freeze: the next versions, the releases to mark ready, and everything that stops it. |
-| [`plan-post-publish`](plan-post-publish/README.md) | Plans what happens after a release is made public: its kind, whether its issues are copied, the merges of its tag (or, in a dry run before the tag exists, of a ref that stands in for it) and the branches to delete. |
+| [`plan-post-publish`](plan-post-publish/README.md) | Plans what happens after releases are made public: for a tag, or for every version of a release train, its kind, whether its issues are copied, the merges of its tag (or, in a dry run before the tag exists, of its release branch) and the branches to delete. |
 | [`plan-release-branches`](plan-release-branches/README.md) | What the push of an embargoed branch builds. |
 | [`push-branches`](push-branches/README.md) | Pushes branches at once or none, and summarizes them. |
 | [`push-freeze`](push-freeze/README.md) | Checks that no commercial code goes to OSS, and pushes the branches of a code freeze, atomically and without force. |
@@ -52,7 +53,7 @@ They are written in JavaScript (Node 24), and every one of them is **self contai
 
 [`release-branches.yml`](.github/workflows/release-branches.yml) is a reusable workflow that builds `release/<version>` and the snapshot branches on a push to an embargoed branch, with the actions above and nothing else (every step is an action). [docs/release-branches.md](docs/release-branches.md) is the guide: what it builds, how to call it, the secret and the tokens it needs, and what to do when it fails.
 
-[`post-publish.yml`](.github/workflows/post-publish.yml) is a reusable workflow for what follows once a release is public: it copies the issues of its milestone to OSS, merges its tag forward, and deletes the branches that were built for the release. It is run when the tag is pushed, or by hand, with a dry run (which can be made before the tag exists, with a ref in its place, and which attaches the merged branches to the run). [docs/post-publish.md](docs/post-publish.md) is the guide: the callers, the token, and what to do when it fails.
+[`post-publish.yml`](.github/workflows/post-publish.yml) is a reusable workflow for what follows once the releases of a release train are public: in one run in the commercial repository, it copies the issues of their milestones to OSS, merges all their tags (each into its branch, oldest first, and then forward once), pushes once to each repository, and deletes the branches that were built for the releases. A tag that is pushed asks for it through [`publish-tag.yml`](.github/workflows/publish-tag.yml), which also calls [`release-announcements-publish.yml`](.github/workflows/release-announcements-publish.yml) to deploy the docs, publish the release notes and update the learn page for the tag. It can be run by hand, with a dry run (which uses the release branches for tags that do not exist yet, says which are missing, and attaches the merged branches to the run). [docs/post-publish.md](docs/post-publish.md) is the guide: the callers, the token, and what to do when it fails.
 
 [`ensure-cve-issues.yml`](.github/workflows/ensure-cve-issues.yml) is a reusable workflow for a push to an active branch: it makes a closed issue for every `Fixes CVE-ID` that the push has, in the milestones that it ships in (the hotfix and the next release). [docs/cve-issues.md](docs/cve-issues.md) is the guide, with the caller.
 

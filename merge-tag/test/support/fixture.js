@@ -90,17 +90,25 @@ export const CATALOGS = {
  * and no OSS remote.
  *
  * `conflict` makes the tag change a file that 7.1.x changes too, in another way.
+ *
+ * `train` adds the tags that are published with 7.0.9 in a train: 7.1.3 on 7.1.x, which has the
+ * fix of 7.0.9 and the merge that resolves the conflict (with `conflict`), and 7.2.0 on main,
+ * which has the fix and the same resolution. They are in OSS.
  */
 const built = new Map();
 
-export function createFixture({ conflict = false, fresh = false } = {}) {
+export function createFixture({
+  conflict = false,
+  train = false,
+  fresh = false,
+} = {}) {
   // The repositories are made once for the tests of a file, and each test gets a clone of
   // the commercial one of its own. A test that pushes to the repositories asks for fresh ones.
-  const key = String(conflict);
+  const key = `${conflict}-${train}`;
   if (!fresh && built.has(key)) {
     return cloneOf(built.get(key));
   }
-  const repositories = buildRepositories({ conflict });
+  const repositories = buildRepositories({ conflict, train });
   if (!fresh) {
     built.set(key, repositories);
   }
@@ -115,7 +123,7 @@ function cloneOf(repositories) {
   return { ...repositories, work };
 }
 
-function buildRepositories({ conflict }) {
+function buildRepositories({ conflict, train }) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "post-publish-"));
   const oss = path.join(root, "owner", "spring-security.git");
   const commercial = path.join(root, "owner", "spring-security-commercial.git");
@@ -220,6 +228,75 @@ function buildRepositories({ conflict }) {
   );
   git(seed, "tag", "-a", "-m", "Release 7.0.9", "7.0.9");
   git(seed, "push", "-q", "oss", "refs/tags/7.0.9");
+
+  if (train) {
+    // 7.1.3: the fix of 7.0.9 is merged into 7.1.x, and the conflict is resolved in the merge
+    const fix = git(seed, "rev-parse", "release/7.0.9~2");
+    branch("release/7.1.3", "7.1.x");
+    try {
+      git(seed, "merge", "--no-commit", "--no-ff", fix);
+    } catch {
+      // the conflict of the file that both changed
+    }
+    commitFiles(
+      seed,
+      conflict ? { "src/Core.txt": "core, resolved\n" } : {},
+      "Merge the fix into 7.1.x",
+    );
+    const resolved = git(seed, "rev-parse", "HEAD");
+    if (conflict) {
+      // the embargoed branches of the newer generations had the fix before the release, as
+      // the embargoed fixes are made in the frozen branch and merged forward
+      for (const name of [
+        "embargoed/frozen/7.1.x",
+        "embargoed/frozen/main",
+        "embargoed/active/7.1.x",
+        "embargoed/active/main",
+      ]) {
+        git(seed, "switch", "-q", name);
+        git(seed, "merge", "-q", "--no-edit", resolved);
+      }
+      git(seed, "switch", "-q", "release/7.1.3");
+    }
+    commitFiles(
+      seed,
+      {
+        "gradle/libs.versions.toml": catalog({
+          framework: "7.0.12",
+          reactor: "2025.0.10",
+          micrometer: "1.17.2",
+        }),
+      },
+      "Update the dependencies of the release train",
+    );
+    commitFiles(
+      seed,
+      { "gradle.properties": properties("7.1.3") },
+      "Release 7.1.3",
+    );
+    git(seed, "tag", "-a", "-m", "Release 7.1.3", "7.1.3");
+    // 7.2.0: main has the same merge
+    branch("release/7.2.0", "main");
+    git(seed, "merge", "--no-edit", "--no-ff", resolved);
+    commitFiles(
+      seed,
+      {
+        "gradle/libs.versions.toml": catalog({
+          framework: "7.1.0-M3",
+          reactor: "2026.0.0-M2",
+          micrometer: "1.18.0-M2",
+        }),
+      },
+      "Update the dependencies of the release train",
+    );
+    commitFiles(
+      seed,
+      { "gradle.properties": properties("7.2.0") },
+      "Release 7.2.0",
+    );
+    git(seed, "tag", "-a", "-m", "Release 7.2.0", "7.2.0");
+    git(seed, "push", "-q", "oss", "refs/tags/7.1.3", "refs/tags/7.2.0");
+  }
 
   // the release of 5.8.30, which is commercial only
   branch("release/5.8.30", "embargoed/lts/5.8.x");

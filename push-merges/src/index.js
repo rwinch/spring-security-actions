@@ -14,6 +14,23 @@ export const DEFAULT_PUSH_FILE = "post-publish/push.json";
 // treated as public, which is said to be simulated: they are public once the tag is.
 export const TAG_REF = "refs/post-publish/tag";
 
+/**
+ * The tags of the merges: a train has them in `tags`, each with the ref that it is in. A merge
+ * of one tag that was made before has the tag, the kind and the ref of its own.
+ */
+export function tagsOf(merge) {
+  return (
+    merge.tags ?? [
+      {
+        tag: merge.tag,
+        kind: merge.kind,
+        tagRef: TAG_REF,
+        ref: merge.ref ?? null,
+      },
+    ]
+  );
+}
+
 const lines = (text) => text.split("\n").filter(Boolean);
 
 /**
@@ -37,11 +54,17 @@ export function checkNothingCommercialInOss({
 }) {
   const problems = [];
   const created = new Set(merge.created.oss);
-  const hasTag =
-    merge.kind === "oss" &&
-    gitTry(directory, "rev-parse", "--verify", "--quiet", TAG_REF).code === 0;
-  // what OSS has: its branches that were fetched, and the tag that came from it
-  const publicRefs = [`--remotes=${ossRemote}`, ...(hasTag ? [TAG_REF] : [])];
+  // the tags of OSS releases, which came from OSS
+  const ossTags = tagsOf(merge)
+    .filter(
+      (t) =>
+        t.kind === "oss" &&
+        gitTry(directory, "rev-parse", "--verify", "--quiet", t.tagRef).code ===
+          0,
+    )
+    .map((t) => t.tagRef);
+  // what OSS has: its branches that were fetched, and the tags that came from it
+  const publicRefs = [`--remotes=${ossRemote}`, ...ossTags];
   // what only the commercial repository has: its remote branches and the branches of the clone
   const commercialOnly = new Set(
     lines(
@@ -160,18 +183,22 @@ export function pushMerges({
     oss: { remote: ossRemote, branches: [], pushed: false },
     commercial: { remote: commercialRemote, branches: [], pushed: false },
     leakCheck: { problems: [], commits: 0 },
-    simulated: merge.ref ?? null,
+    simulated: tagsOf(merge)
+      .filter((t) => t.ref)
+      .map((t) => ({ tag: t.tag, ...t.ref })),
   };
-  if (merge.ref && mode === "push") {
+  if (result.simulated.length > 0 && mode === "push") {
     const error = new TitledError(
       "Ref only for a dry run",
-      `Nothing was pushed. The merges of ${merge.tag} were made from the ref ${merge.ref.name}, which stands in for a tag that does not exist yet, and only a dry run may use it`,
+      result.simulated.length === 1
+        ? `Nothing was pushed. The merges of ${merge.tag} were made from the ref ${result.simulated[0].name}, which stands in for a tag that does not exist yet, and only a dry run may use it`
+        : `Nothing was pushed. The merges of ${merge.tag} were made from refs that stand in for tags that do not exist yet (${result.simulated.map((r) => `${r.name} for ${r.tag}`).join(", ")}), and only a dry run may use them`,
     );
     error.result = result;
     throw error;
   }
   if (
-    merge.kind !== "oss" &&
+    !tagsOf(merge).some((t) => t.kind === "oss") &&
     merge.branches.some((b) => b.repository === "oss")
   ) {
     const error = new TitledError(
@@ -181,7 +208,7 @@ export function pushMerges({
     error.result = result;
     throw error;
   }
-  if (merge.kind === "oss") {
+  if (tagsOf(merge).some((t) => t.kind === "oss")) {
     result.leakCheck = checkNothingCommercialInOss({
       directory,
       merge,
@@ -260,9 +287,9 @@ export function summaryOf(result) {
       `The OSS check: ${result.leakCheck.commits} commits ${dryRun ? "would be" : "were"} sent to OSS, all merges whose parents are in OSS.`,
     );
   }
-  if (result.simulated) {
+  if (result.simulated.length > 0) {
     out.push(
-      `Simulated: the tag does not exist yet, so the commits of \`${result.simulated.name}\` (${result.simulated.sha.slice(0, 7)}) were treated as public. Any other commit that only the commercial repository has is still rejected.`,
+      `Simulated: ${result.simulated.length === 1 ? "the tag does not exist yet" : "the tags do not exist yet"}, so the commits of ${result.simulated.map((r) => `\`${r.name}\` (${r.sha.slice(0, 7)})${result.simulated.length > 1 ? ` for ${r.tag}` : ""}`).join(", ")} were treated as public. Any other commit that only the commercial repository has is still rejected.`,
     );
   }
   if (dryRun && rows.length > 0) {

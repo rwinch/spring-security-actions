@@ -1,0 +1,39 @@
+name: "dispatch-post-publish"
+description: "Asks the commercial repository to run Post Publish for the release train of a version, by dispatching the event post-publish to it"
+
+inputs:
+  repository:
+    description: "The commercial repository (owner/repo), which runs Post Publish on its default branch"
+    required: true
+  version:
+    description: "A version of the release train, for example 7.1.3: the tag that was pushed"
+    required: true
+  dry-run:
+    description: "true to ask for a dry run, which changes nothing"
+    required: false
+    default: "false"
+  event-type:
+    description: "The type of the event, which the workflow of the commercial repository lists in repository_dispatch"
+    required: false
+    default: "post-publish"
+  token:
+    description: "A token that can dispatch an event to the repository (Contents: Read and write)"
+    required: true
+
+runs:
+  using: "composite"
+  steps:
+    - name: Dispatch ${{ inputs.event-type }}
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.token }}
+        REPOSITORY: ${{ inputs.repository }}
+        VERSION: ${{ inputs.version }}
+        DRY_RUN: ${{ inputs.dry-run }}
+        EVENT_TYPE: ${{ inputs.event-type }}
+      run: |
+        gh api --method POST "repos/$REPOSITORY/dispatches" \
+          -f "event_type=$EVENT_TYPE" \
+          -f "client_payload[version]=$VERSION" \
+          -f "client_payload[dry_run]=$DRY_RUN"
+        echo "::notice title=Post Publish::Asked $REPOSITORY to run $EVENT_TYPE for $VERSION (dry run: $DRY_RUN)"
