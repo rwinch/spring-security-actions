@@ -14,6 +14,22 @@ What a tag does when it is pushed, in the repository that has it (the OSS one, o
 4. **For a release of the OSS repository**, the tag in the OSS repository, and `embargoed/frozen/<branch>` and `embargoed/active/<branch>` in the commercial one, for every branch that the tag is merged through.
 5. **The train**, a branch of the release train repository (`RELEASE_TRAIN_REPOSITORY`, `spring-io/release-train` by default) with `release-versions.json`.
 
+## Moving a project to it (spring-security, spring-session)
+
+A project that calls the old per-tag `post-publish.yml` (spring-security and spring-session both do, at `0.0.38`: a workflow that runs on a tag and calls `post-publish.yml` with `tag`) changes its callers, and nothing else. The repositories are `<project>` (OSS) and `<project>-commercial`: the name of the commercial one is the name of the OSS one with `-commercial`, which is how `publish-tag.yml` finds where to dispatch. Do the steps in this order, as an event that is dispatched before the commercial repository has the train caller is lost.
+
+1. **Release this repository** (spring-security-actions), and note the commit of the tag. The callers point at it, and the old callers keep working at `0.0.38` until they are changed, so nothing breaks before the move.
+2. **The token.** `RELEASE_AUTOMATION_TOKEN` must have **Contents: Read and write** on the commercial repository now, as `publish-tag.yml` uses it to dispatch to it (see [the token](#the-token)). It had it already for pushing.
+3. **The commercial repository first.** Add [the train caller](#the-callers) as `.github/workflows/post-publish.yml` on its **default branch**, with `vars.RELEASE_TRAIN_REPOSITORY` and `vars.UBUNTU_RUNS_ON` if the project sets them. Check it with a dry run by hand (Actions, Post Publish, Run workflow, with the version of a release train, the dry run ticked): the summary has the plan, and a train that is not complete says which tags are missing.
+4. **The tag caller, in both repositories.** Replace the old `post-publish.yml` that runs on a tag with [the tag caller](#the-callers), as `.github/workflows/publish-tag.yml`, and delete the old file (in the commercial repository the train caller above has taken the name `post-publish.yml`). It has to be on **every branch that a tag can be pushed from**, not only the default one: a tag runs the file of the commit that it points to, so the next release of each maintained branch (`7.0.x`, `6.5.x`, an LTS branch) needs the caller in its history. Merge it forward like any other change. It passes the secrets `RELEASE_AUTOMATION_TOKEN`, and `GH_WEBSITE_COMMERCIAL_CONTENT_TOKEN` and `GH_ACTIONS_REPO_TOKEN` for the learn page, which are the ones that the old caller already passed.
+5. **Keep what the old caller had that is the project's own.** The old callers of spring-security and spring-session have a `deploy-schema` job after the post-publish one (`vars.DEPLOY_SCHEMA == 'true'`, with `DOCS_SSH_KEY`, `DOCS_USERNAME` and `DOCS_HOST`). It moves to the tag caller, with `needs: publish-tag`: the specs `publish-tag.spec.yml` and `post-publish.spec.yml` of this repository are the callers as the workflow generator makes them, so a project whose workflows are generated regenerates them instead of editing by hand.
+6. **Try it.** Run the tag caller by hand with a tag of a release that was published already and the dry run ticked: it asks the commercial repository for a dry run, and nothing is published. The run of the commercial repository, named after the version, is in its Actions tab. A tag that is pushed afterwards runs for real.
+
+What changes for the people who release:
+- A tag no longer merges anything on its own: the first run of a train that finds it complete does all the merges, and the tags of the train that are pushed after it find them done.
+- The release notes, the docs and the learn page are done by the repository that has the tag (OSS for an OSS release), as before, and no longer wait for the merges.
+- To do a train again, run the train caller of the commercial repository by hand (see [Was a train processed?](#was-a-train-processed)).
+
 ## The inputs
 
 Give one of them:
