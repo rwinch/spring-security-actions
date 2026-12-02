@@ -4,6 +4,15 @@ Merges the tag of a release that was made public into its branch, and then forwa
 
 ## What it does
 
+**A train.** The plan file of a train (`plan-post-publish` with `version` or `train`) has the plans of every tag, oldest first, and all of them are merged in one run, in two steps, so that no tag is merged forward before the newer tags are in their branches:
+
+1. **Each tag into its own branch, oldest first** (`Merge tag '7.0.9' into 7.0.x`, then `Merge tag '7.1.3' into 7.1.x`, then `Merge tag '7.2.0' into main`), and a long-term support tag into its `embargoed/lts/<generation>` branch. A hotfix has no merge.
+2. **Then forward, once:** the long-term support branches, then the OSS branches, then the frozen and active branches, as below. Each branch is made once, whatever number of tags go through it.
+
+The tags are in refs of their own (`refs/post-publish/tags/<tag>`). The merge file has `tags` (each with its kind, ref and commit), and the branches, merges and created commits of the whole train. A plan of one tag is a train of one.
+
+The rest of this section is the merges of one kind of release.
+
 The branches of the OSS repository are worked on in `refs/post-publish/oss/<branch>`, and the ones of the commercial repository in `refs/post-publish/commercial/<branch>`: a branch of the clone, or a remote branch, is never changed, and an OSS branch is never the commercial branch of the same name (`main` is a branch of both). It works on a detached HEAD. It needs the plan of `plan-post-publish`: a hotfix has none, and nothing is done.
 
 **An OSS release** (the tag is in the OSS repository, which is fetched with the branches of the chain):
@@ -31,7 +40,7 @@ No message names an embargoed branch, as a frozen branch becomes public.
 
 | Input | Default | Description |
 |---|---|---|
-| `plan-file` | `post-publish/plan.json` in `RUNNER_TEMP` | The plan, from `plan-post-publish`. |
+| `plan-file` | `post-publish/plan.json` in `RUNNER_TEMP` | The plan, from `plan-post-publish`: of a train, or of a tag. |
 | `merge-file` | `post-publish/merge.json` in `RUNNER_TEMP` | Where to write what was done. |
 | `commercial-remote` | `origin` | The remote of the commercial repository. |
 | `oss-remote` | `oss` | The name of the remote added for the OSS repository. |

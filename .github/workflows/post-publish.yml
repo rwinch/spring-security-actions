@@ -1,63 +1,78 @@
 name: post-publish
 
-# What is done after a release was made public, which is days after it was built, once its tag
-# is pushed (the tag is the release version, 7.1.3). The branches of the release that were built
-# for the testing and the staging are not needed any more, and the fixes that the tag made public
-# have to reach the newer branches:
+# What is done after the releases of a release train were made public, which is days after they were
+# built, once their tags are pushed (a tag is the release version, 7.1.3). The branches of the
+# releases that were built for the testing and the staging are not needed any more, and the fixes
+# that the tags made public have to reach the newer branches. It is done for the whole train, in one
+# run, as the tags are merged in an order that makes the merges clean: a tag of an older branch is
+# not merged forward into a newer branch before the tag of that branch is in it.
 #
-#   1. Plan (read-only): the kind of the release (an OSS release, a hotfix or a long-term support
-#      one), whether its issues are copied, the branches to delete, and the branches that the tag is
-#      merged forward through, which come from the generations of the Spring projects API. Everything
-#      that stops it is listed at once, and nothing is changed.
+#   1. Plan (read-only): the release train, from a version of it or from its date, and every version
+#      of the project in it (release-versions.json of the release train repository), the hotfixes
+#      too. All the tags must exist: if some do not, nothing is done, and the summary lists the
+#      tags that exist, and where the others will be. Then, for each version, the kind of the
+#      release (an OSS release, a hotfix or a long-term support one), whether its issues are copied,
+#      the branches to delete, and the branches that the tag is merged forward through, which come
+#      from the generations of the Spring projects API. Everything that stops it is listed at once,
+#      and nothing is changed.
 #   2. Back-up: a clone with the branches that are to be deleted, uploaded as an artifact of this run
-#      (restore-deleted-branches-<tag>), with the commands that put them back.
-#   3. Copy: the issues of the milestone of the tag are copied from the commercial repository to
-#      the OSS one, for an OSS release only, without their body.
-#   4. Merge: the tag is merged into its branch, and forward, in a clone: the OSS branches, and then
-#      the frozen and active ones, or the long-term support ones. A hotfix is not merged. A dry run
-#      attaches the merged branches to the run (merged-branches-<tag>), to look at.
+#      (restore-deleted-branches-<train>), with the commands that put them back.
+#   3. Copy: the issues of the milestones of the OSS releases are copied from the commercial
+#      repository to the OSS one, without their body.
+#   4. Merge, in a clone, and nothing is pushed: each tag is merged into its own branch, the oldest
+#      tag first. Then everything is merged forward once: the long-term support branches, then the OSS
+#      ones, then the frozen and active ones. A hotfix is not merged. A dry run attaches the merged
+#      branches to the run (merged-branches-<train>), to look at.
 #   5. Check and push: no commercial code goes to OSS, and the pushes would be accepted
 #      (git push --dry-run). A dry run ends here. Then OSS is pushed, and then the commercial
-#      repository, each in one atomic push, without force.
-#   6. Delete: release/<version> and the snapshot branch, in one atomic push.
+#      repository, each in one atomic push for the whole train, without force.
+#   6. Delete: release/<version> and the snapshot branch of every release, in one atomic push.
 #
-# This is a reusable workflow: the repository of a project, the OSS one or the commercial one, calls
-# it from a workflow that runs when a tag is pushed, and by hand (workflow_dispatch) with the tag as
-# an input (and, for a dry run before the tag exists, a ref that stands in for it), see docs/post-publish.md for the callers and the secret. The work is always done in the
-# commercial repository, which is the OSS one with -commercial. The actions are the ones of this
-# repository, each in a directory of its own with a README. Nothing in this workflow is a script: what
-# it does is in the actions.
+# It stops at the first failure and says what failed. Nothing is pushed before every merge was made,
+# so a merge that conflicts leaves the repositories as they were: merge it by hand, and run it
+# again. A branch that has its source is not merged again, so a run can be repeated.
 #
-# Besides the job post-publish, which does all of the above, the workflow has the jobs that make
-# the release known, and that do not depend on it:
+# A dry run uses the release branch (release/<version>) of the commercial repository for a tag that
+# does not exist yet, and says which tags are missing.
 #
-#   deploy-docs            dispatches the workflow deploy-docs.yml of the project on docs-build
-#   publish-release-notes  the changelog of the milestone of the tag, as the GitHub release
-#   update-learn-page      adds the release to the #learn page: an OSS release through the Spring
-#                          Projects API, and any other (lts, hotfix, internal) by editing
-#                          documentation.json in spring-website-commercial-content
+# This is a reusable workflow, called by the commercial repository from a workflow that runs when
+# the event post-publish is dispatched to it (see dispatch-post-publish: the tag of a release
+# pushes it), and by hand (workflow_dispatch). See docs/post-publish.md for the callers and the
+# secret. The work is always done in the commercial repository, so that all the runs wait for one
+# another in one queue. The actions are the ones of this repository, each in a directory of its own
+# with a README. Nothing in this workflow is a script: what it does is in the actions.
 #
-# These three make a release public and cannot be undone by a dry run, so they run only when the
-# dry run is off (a tag that is pushed, or a run by hand with the dry run unticked): a dry run does
-# not dispatch, publish or edit anything.
+# The jobs that make a release known (the docs, the release notes, the learn page) are not here:
+# they are in publish-tag.yml, and run for each tag in the repository that has it.
 
 on:
   workflow_call:
     inputs:
-      tag:
-        description: "The tag of the release, which is its version, for example 7.1.3"
-        type: string
-        required: true
-      ref:
-        description: "A branch or a commit of the commercial repository that stands in for the tag, for a dry run before the tag exists, for example release/7.1.3. Only with dry-run, and only while the tag does not exist: a real run always uses the tag"
+      version:
+        description: "A version of the release train, for example 7.1.3: its milestone says which train it is in. The tag that was pushed. Give this or train"
         type: string
         required: false
         default: ""
+      train:
+        description: "The date of the release train, for example 2026.11.19. Give this or version"
+        type: string
+        required: false
+        default: ""
+      process-existing:
+        description: "Do what can be done when some of the tags of the train do not exist, which is to wait for them by default. For a train that will never be complete"
+        type: boolean
+        required: false
+        default: false
       dry-run:
-        description: "Only plan, back up, and make the merges in a clone of the runner, and say what would be done: nothing is copied, pushed or deleted"
+        description: "Only plan, back up, and make the merges in a clone of the runner, and say what would be done: nothing is copied, pushed or deleted. A tag that does not exist yet is replaced by its release branch"
         type: boolean
         required: false
         default: true
+      release-train-repository:
+        description: "The repository (owner/repo) of the release trains. A caller that passes an empty value, as a variable that is not set is, gets spring-io/release-train"
+        type: string
+        required: false
+        default: ""
       runs-on:
         description: "The runner of the job: a label, such as ubuntu22-2-8 for the runners of the organization. A caller that passes an empty value, as a variable that is not set is, gets the default"
         type: string
@@ -65,24 +80,19 @@ on:
         default: ubuntu-latest
     secrets:
       RELEASE_AUTOMATION_TOKEN:
-        description: "The token that checks out and pushes the commercial repository, pushes the OSS repository, and reads and writes the issues and the labels of both (Contents: Read and write, Issues: Read and write, on both repositories)"
+        description: "The token that checks out and pushes the commercial repository, pushes the OSS repository, reads and writes the issues of both, and reads the release train repository (Contents: Read and write, Issues: Read and write, on both repositories, and Contents: Read on the release train one)"
         required: true
-      GH_WEBSITE_COMMERCIAL_CONTENT_TOKEN:
-        description: "The token that edits documentation.json in spring-website-commercial-content. A commercial release needs it (the action fails without it); an OSS release has none, and updates the Spring Projects API instead"
-        required: false
-      GH_ACTIONS_REPO_TOKEN:
-        description: "The token that authenticates the update of the Spring Projects API, which is what an OSS release uses for the #learn page"
-        required: false
 
 permissions:
   contents: read
 
-# The runs of all the tags of a project wait for one another, as each one changes the same branches:
-# the group has no tag in it, and queue: max lets up to 100 runs wait, in the order they arrived,
-# where by default a run that waits is replaced by the next one and a tag would be lost. A group
-# belongs to the repository that calls this workflow, so a project is one queue, and the name needs no
-# repository in it. A caller must not have a group of the same name: that cancels the caller. See
-# docs/post-publish.md.
+# The runs of all the trains of a project wait for one another, as each one changes the same branches:
+# the group has no train in it, and queue: max lets up to 100 runs wait, in the order they arrived,
+# where by default a run that waits is replaced by the next one and a train would be lost. A group
+# belongs to the repository that calls this workflow, which is the commercial one, so a project is one
+# queue, and the name needs no repository in it. A caller must not have a group of the same name: that
+# cancels the caller. Tags of one train that are pushed together start a run each: the first does the
+# work, and the others find everything merged. See docs/post-publish.md.
 concurrency:
   group: post-publish
   queue: max
@@ -106,54 +116,51 @@ jobs:
           persist-credentials: false
       - name: Set the git identity
         uses: $/git-identity
-      - name: Work out the versions of the tag
-        id: versions
-        uses: $/compute-tag-versions
-        with:
-          tag: ${{ inputs.tag }}
-      - name: Plan what is done
+      - name: Plan what is done for the release train
         id: plan
         uses: $/plan-post-publish
         with:
-          release-version: ${{ steps.versions.outputs.release-version }}
-          base-version: ${{ steps.versions.outputs.base-version }}
-          generation: ${{ steps.versions.outputs.generation }}
-          hotfix: ${{ steps.versions.outputs.hotfix }}
+          version: ${{ inputs.version }}
+          train: ${{ inputs.train }}
+          process-existing: ${{ inputs.process-existing }}
+          release-train-repository: ${{ inputs.release-train-repository }}
           oss-repository: ${{ steps.repositories.outputs.oss-repository }}
           commercial-repository: ${{ steps.repositories.outputs.commercial-repository }}
           project: ${{ steps.repositories.outputs.project }}
           dry-run: ${{ inputs.dry-run }}
-          ref: ${{ inputs.ref }}
           token: ${{ secrets.RELEASE_AUTOMATION_TOKEN }}
+      # Everything after the plan only runs if the train is complete, or if it was asked to go on
+      # with what exists. A train that is not complete ends here, with the summary of the plan.
       # Before anything is changed: the branches that are deleted last are the ones that are backed up.
       - name: Back up the branches that are deleted
         id: backup
+        if: ${{ steps.plan.outputs.proceed == 'true' }}
         uses: $/backup-branches
         with:
           repository: ${{ steps.repositories.outputs.commercial-repository }}
           branches: ${{ steps.plan.outputs.delete-branches }}
-          name: restore-deleted-branches-${{ inputs.tag }}
+          name: restore-deleted-branches-${{ steps.plan.outputs.train }}
           token: ${{ secrets.RELEASE_AUTOMATION_TOKEN }}
       # An artifact of this run, not of the repository. It is a .git directory, so hidden files are in.
       - name: Attach the back-up to the run
-        if: ${{ steps.backup.outputs.count != '0' }}
+        if: ${{ steps.plan.outputs.proceed == 'true' && steps.backup.outputs.count != '0' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ steps.backup.outputs.name }}
           path: ${{ steps.backup.outputs.directory }}
           include-hidden-files: true
           overwrite: true
-      - name: Copy the issues of the milestone to the OSS repository
-        if: ${{ steps.plan.outputs.copy == 'true' }}
+      - name: Copy the issues of the milestones to the OSS repository
+        if: ${{ steps.plan.outputs.proceed == 'true' && steps.plan.outputs.copy-milestones != '' }}
         uses: $/copy-milestone-issues
         with:
           source-repository: ${{ steps.repositories.outputs.commercial-repository }}
           destination-repository: ${{ steps.repositories.outputs.oss-repository }}
-          milestone: ${{ inputs.tag }}
+          milestone: ${{ steps.plan.outputs.copy-milestones }}
           dry-run: ${{ inputs.dry-run }}
           token: ${{ secrets.RELEASE_AUTOMATION_TOKEN }}
-      - name: Merge the tag into its branch, and forward, locally
-        if: ${{ steps.plan.outputs.merge != 'none' }}
+      - name: Merge the tags into their branches, and forward, locally
+        if: ${{ steps.plan.outputs.proceed == 'true' && steps.plan.outputs.merge == 'true' }}
         uses: $/merge-tag
         with:
           dry-run: ${{ inputs.dry-run }}
@@ -163,10 +170,10 @@ jobs:
       # for looking only: it has no remote and no command that pushes.
       - name: Export the merged branches
         id: export
-        if: ${{ steps.plan.outputs.merge != 'none' && inputs.dry-run }}
+        if: ${{ steps.plan.outputs.proceed == 'true' && steps.plan.outputs.merge == 'true' && inputs.dry-run }}
         uses: $/export-merges
         with:
-          name: merged-branches-${{ inputs.tag }}
+          name: merged-branches-${{ steps.plan.outputs.train }}
           dry-run: true
       - name: Attach the merged branches to the run
         if: ${{ steps.export.outputs.count != '' && steps.export.outputs.count != '0' }}
@@ -178,42 +185,24 @@ jobs:
           overwrite: true
       # Nothing from the commercial repository may reach OSS, and the pushes must be accepted.
       - name: Check that no commercial code goes to OSS, and that the pushes would be accepted
-        if: ${{ steps.plan.outputs.merge != 'none' }}
+        if: ${{ steps.plan.outputs.proceed == 'true' && steps.plan.outputs.merge == 'true' }}
         uses: $/push-merges
         with:
           mode: check
           summary: ${{ inputs.dry-run }}
           token: ${{ secrets.RELEASE_AUTOMATION_TOKEN }}
       - name: Push OSS, and then the commercial repository
-        if: ${{ steps.plan.outputs.merge != 'none' && !inputs.dry-run }}
+        if: ${{ steps.plan.outputs.proceed == 'true' && steps.plan.outputs.merge == 'true' && !inputs.dry-run }}
         uses: $/push-merges
         with:
           mode: push
           token: ${{ secrets.RELEASE_AUTOMATION_TOKEN }}
       # Last: a branch that failed to be copied or merged is not deleted, and the run can be made again.
-      - name: Delete the branches of the release
+      - name: Delete the branches of the releases
+        if: ${{ steps.plan.outputs.proceed == 'true' }}
         uses: $/delete-branches
         with:
           repository: ${{ steps.repositories.outputs.commercial-repository }}
           branches: ${{ steps.plan.outputs.delete-branches }}
           dry-run: ${{ inputs.dry-run }}
           token: ${{ secrets.RELEASE_AUTOMATION_TOKEN }}
-
-  # A reusable workflow is called by a job, not by a step. It runs after the post-publish job, and
-  # not on a dry run. The permissions are the most that the called jobs ask for: a called workflow
-  # cannot be given more than its caller has.
-  publish-release-materials:
-    name: Publish Release Materials
-    needs: post-publish
-    if: ${{ !inputs.dry-run }}
-    permissions:
-      actions: write
-      contents: write
-      issues: read
-      pull-requests: read
-    uses: $/.github/workflows/release-announcements-publish.yml
-    with:
-      version: ${{ inputs.tag }}
-    secrets:
-      actions-token: ${{ secrets.GH_ACTIONS_REPO_TOKEN }}
-      website-token: ${{ secrets.GH_WEBSITE_COMMERCIAL_CONTENT_TOKEN }}

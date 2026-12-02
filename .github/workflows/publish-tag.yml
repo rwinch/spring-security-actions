@@ -1,0 +1,86 @@
+name: publish-tag
+
+# What is done for a tag that was pushed, in the repository that has it (the OSS repository for an
+# OSS release, the commercial one for a hotfix or a long-term support release). The merges of the
+# tags are not done here, but for the whole release train at once, in the commercial repository:
+# see post-publish.yml.
+#
+#   dispatch-post-publish      asks the commercial repository to run Post Publish for the train of the tag
+#   publish-release-materials  calls release-announcements-publish.yml, which dispatches the workflow
+#                          deploy-docs.yml of the project on docs-build, publishes the changelog of
+#                          the milestone of the tag as the GitHub release, and adds the release to
+#                          the #learn page: an OSS release through the Spring Projects API, and any
+#                          other (lts, hotfix, internal) by editing documentation.json in
+#                          spring-website-commercial-content
+#
+# The last one makes a release public and cannot be undone by a dry run, so it runs only when the
+# dry run is off (a tag that is pushed, or a run by hand with the dry run unticked): a dry run does
+# not dispatch, publish or edit anything but a dry run of Post Publish, which changes nothing.
+#
+# A repository calls it from a workflow that runs when a tag is pushed, and by hand
+# (workflow_dispatch) with the tag as an input, see docs/post-publish.md.
+
+on:
+  workflow_call:
+    inputs:
+      tag:
+        description: "The tag of the release, which is its version, for example 7.1.3"
+        type: string
+        required: true
+      dry-run:
+        description: "Only ask for a dry run of Post Publish: nothing is dispatched, published or edited"
+        type: boolean
+        required: false
+        default: true
+      runs-on:
+        description: "The runner of the job that dispatches Post Publish (the called workflow of the release materials has its own): a label, such as ubuntu22-2-8 for the runners of the organization. A caller that passes an empty value, as a variable that is not set is, gets the default"
+        type: string
+        required: false
+        default: ubuntu-latest
+    secrets:
+      RELEASE_AUTOMATION_TOKEN:
+        description: "The token that dispatches Post Publish to the commercial repository (Contents: Read and write)"
+        required: true
+      GH_WEBSITE_COMMERCIAL_CONTENT_TOKEN:
+        description: "The token that edits documentation.json in spring-website-commercial-content. A commercial release needs it (the action fails without it); an OSS release has none, and updates the Spring Projects API instead"
+        required: false
+      GH_ACTIONS_REPO_TOKEN:
+        description: "The token that authenticates the update of the Spring Projects API, which is what an OSS release uses for the #learn page"
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  dispatch-post-publish:
+    name: Dispatch Post Publish
+    runs-on: ${{ inputs.runs-on || 'ubuntu-latest' }}
+    steps:
+      - name: Name the repositories
+        id: repositories
+        uses: $/name-repositories
+      - name: Ask the commercial repository to run Post Publish for the train
+        uses: $/dispatch-post-publish
+        with:
+          repository: ${{ steps.repositories.outputs.commercial-repository }}
+          version: ${{ inputs.tag }}
+          dry-run: ${{ inputs.dry-run }}
+          token: ${{ secrets.RELEASE_AUTOMATION_TOKEN }}
+
+  # What makes the release known: deploys the docs, publishes the release notes and updates the learn
+  # page. It is a reusable workflow, called by a job, not by a step, and the permissions are the most
+  # that the called jobs ask for: a called workflow cannot be given more than its caller has.
+  publish-release-materials:
+    name: Publish Release Materials
+    if: ${{ !inputs.dry-run }}
+    permissions:
+      actions: write
+      contents: write
+      issues: read
+      pull-requests: read
+    uses: $/.github/workflows/release-announcements-publish.yml
+    with:
+      version: ${{ inputs.tag }}
+    secrets:
+      actions-token: ${{ secrets.GH_ACTIONS_REPO_TOKEN }}
+      website-token: ${{ secrets.GH_WEBSITE_COMMERCIAL_CONTENT_TOKEN }}

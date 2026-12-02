@@ -43,3 +43,8 @@ The token (`RELEASE_AUTOMATION_TOKEN`) needs **Contents: Read and write** on bot
 ## Trying it
 
 `npm ci`, then `npm test`: the tests make bare repositories in a temporary directory, and try to leak commercial commits into OSS in several ways.
+
+## A train
+
+The merges of a train (`merge-tag` with the plans of several tags) are checked and pushed together: **one atomic push to OSS, with every OSS branch that changed, and one to the commercial repository**. The check of what goes to OSS looks at the tags of every OSS release of the train, which came from OSS, and the commits that `merge-tag` created for all of them. If a tag was replaced by a release branch (a dry run), the summary lists each branch that was treated as public. If a push is refused the error is the one of git, with the command to finish by hand.
+

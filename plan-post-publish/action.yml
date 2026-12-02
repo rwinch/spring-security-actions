@@ -4,15 +4,29 @@ description: "Plans what happens after a release is made public: its kind, wheth
 inputs:
   release-version:
     description: "The release version, which is the tag, for example 7.1.3. The output release-version of compute-tag-versions."
-    required: true
+    required: false
   base-version:
     description: "The release version without its -M<n> or -RC<n>, for example 7.1.0. The output base-version of compute-tag-versions."
-    required: true
+    required: false
   generation:
     description: "The generation of the version, for example 7.1.x. The output generation of compute-tag-versions."
-    required: true
+    required: false
   hotfix:
     description: "true if the version is a hotfix. The output hotfix of compute-tag-versions."
+    required: false
+    default: "false"
+  version:
+    description: "Any version of a release train, for example 7.1.3: its milestone says which train it is in, and all the versions of the project in that train are planned. Use this or `train`, and not the inputs of one release (release-version, base-version, generation, hotfix, ref)."
+    required: false
+  train:
+    description: "The date of a release train, for example 2026.11.19, for the plan of all its versions of the project. Use this or `version`."
+    required: false
+  release-train-repository:
+    description: "The repository (owner/repo) of the release trains, which has release-versions.json on a branch named after the date of the train. Needs the token to read it."
+    required: false
+    default: "spring-io/release-train"
+  process-existing:
+    description: "true to plan the versions of the train that are published when some are missing, where the default is to plan nothing until all of them are. For a train that will never be complete."
     required: false
     default: "false"
   oss-repository:
@@ -50,11 +64,23 @@ outputs:
   copy:
     description: "true if the issues of the milestone are copied: an OSS release whose milestone is in both repositories."
   merge:
-    description: "oss or lts if the tag is merged, and none for a hotfix."
+    description: "oss or lts if the tag is merged, and none for a hotfix. For a train, true if any tag is merged, and else false."
   snapshot-version:
     description: "The version of the snapshot branch, for example 7.1.3-INTERNAL-SNAPSHOT (an OSS release) or 7.0.9.1-SNAPSHOT."
   delete-branches:
-    description: "The branches to delete, release/<version> and the snapshot branch, one per line."
+    description: "The branches to delete, release/<version> and the snapshot branch, one per line. For a train, those of all its versions."
+  train:
+    description: "A train only: the branch of the train, for example 2026.11.19."
+  complete:
+    description: "A train only: true if all its versions are published (in a dry run, if they are, or have a release branch)."
+  proceed:
+    description: "A train only: true if the rest is done: the train is complete, or process-existing says to go on."
+  missing:
+    description: "A train only: the versions that are missing, one per line."
+  copy-milestones:
+    description: "A train only: the milestones whose issues are copied, one per line."
+  tags:
+    description: "A train only: the tags that are planned, oldest first, as a JSON list."
 
 runs:
   using: "node24"

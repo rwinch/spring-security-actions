@@ -2,7 +2,19 @@
 
 Plans what happens after a release has been made public, and **changes nothing**. It fails, before anything is changed, with everything that stops it. It reads the milestones, the tag and the branches through the GitHub API, and the generations of the project from the Spring projects API (`spring-versions`), so it needs no checkout.
 
-## What it decides
+## A train
+
+With the input `version` (any version of a release train) or `train` (its date), it plans **all the versions of the project in the train**, as a plan of its own for each, and writes one plan file: `train`, `versions`, `missing`, `complete`, `proceed`, `tags` (the plans, oldest first), `deleteBranches` and `copyMilestones` of all of them. Nothing is changed.
+
+- **The train.** The date is the input `train`. For a `version`, the milestone titled with it says which: the first line of its description, `Release Train: 2026.11.19`, and else, for an OSS milestone, its due date (read in UTC). A version with neither fails with **No release train**.
+- **Its versions** are the ones of the project in `release-versions.json` of the branch of the train in `release-train-repository` (the token reads it), hotfixes included.
+- **Where each tag is.** The OSS repository if it has the milestone with that title; a hotfix (four numbers) and a version that only the commercial repository has the milestone for are in the commercial repository. A version with no milestone, that is not a hotfix, cannot be told, and counts as missing (`no milestone 7.1.3 was found`).
+- **All the tags must exist.** If some do not, `proceed` is `false` and nothing is planned, and the summary lists the versions by generation, with a link to each tag that exists, and to where each missing one will be. `process-existing: true` plans the ones that exist. A **dry run** uses the release branch `release/<version>` of the commercial repository for a tag that does not exist, and says that it is missing (`complete` is `false`, `proceed` is `true`); a version with neither is missing.
+- Each version is then planned as below.
+
+Its outputs are `plan-file`, `train`, `complete`, `proceed`, `missing`, `merge` (`true` if any tag is merged), `delete-branches` and `copy-milestones` (one per line), and `tags` (the planned tags, a JSON list).
+
+## What it decides (for one tag)
 
 - **The kind.** `oss` if the OSS repository has the milestone titled with the tag; else `hotfix` if the version has a fourth number (`7.0.9.1`); else `lts`, a commercial long-term support version.
 - **Whether the issues are copied.** Only for `oss`, and only if the commercial repository has the milestone too: the milestones are never created. The other cases are skipped and logged: an OSS milestone with no commercial one is a warning, a tag that no repository has a milestone for is a warning, and a commercial only one (a hotfix or a long-term support version) is information.
@@ -14,7 +26,10 @@ Plans what happens after a release has been made public, and **changes nothing**
 
 | Input | Required | What it is |
 |---|---|---|
-| `release-version`, `base-version`, `generation`, `hotfix` | yes (`hotfix` no) | The outputs of `compute-tag-versions`. |
+| `version` or `train` | for a train | A version of the train, or the date of the train. Not both. |
+| `release-train-repository` | no | `owner/repo` of the release trains. The default is `spring-io/release-train`. |
+| `process-existing` | no | `true` plans the versions that exist when some are missing. |
+| `release-version`, `base-version`, `generation`, `hotfix` | for one tag (`hotfix` no) | The outputs of `compute-tag-versions`. |
 | `oss-repository` | yes | `owner/repo`, the OSS repository. |
 | `commercial-repository` | yes | `owner/repo`, the commercial repository. |
 | `project` | yes | The project in the Spring projects API, `spring-security`. |
