@@ -67,7 +67,7 @@ The workflows of the CI and of the announcement of a release were moved here fro
 - [`ci-deploy-artifacts.yml`](.github/workflows/ci-deploy-artifacts.yml) takes that local repository and makes sure that its artifacts are in Artifactory (`ensure-artifacts`).
 - [`ci-deploy-schema.yml`](.github/workflows/ci-deploy-schema.yml) runs the Gradle task `deploySchema`.
 - [`release-announcements-stage.yml`](.github/workflows/release-announcements-stage.yml) is run when a release is staged: it checks the support window of the version and publishes its release notes (`publish-release-notes`).
-- [`release-announcements-publish.yml`](.github/workflows/release-announcements-publish.yml) is run when a release is public: it checks the support window, runs the workflow `deploy-docs.yml` of the project on `docs-build`, closes the milestone of the release, schedules the next one and announces the release on Google Chat.
+- [`release-announcements-publish.yml`](.github/workflows/release-announcements-publish.yml) is run when a release is public: it runs the workflow `deploy-docs.yml` of the project on `docs-build`, publishes the release notes of the tag as the GitHub release and updates the learn page. It is called by [`publish-tag.yml`](.github/workflows/publish-tag.yml) for a tag that is pushed, and can be run by hand for a version.
 
 ## Working on an action
 
